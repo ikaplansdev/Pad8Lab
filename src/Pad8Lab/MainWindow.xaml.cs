@@ -10,6 +10,7 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using Pad8Lab.Core;
+using Pad8Lab.Core.Firmware;
 using Pad8Lab.Core.Ops;
 using Pad8Lab.Core.Profiles;
 
@@ -33,6 +34,7 @@ public partial class MainWindow : Window
     private string _deviceSignature = string.Empty;
     private bool _planChanges;
     private int _planDiffBytes;
+    private DonglePlan? _adapterPlan;
     private ControllerProfile _profile = ProfileRegistry.Default.Profiles[0];
 
     private enum StatusKind
@@ -307,7 +309,38 @@ public partial class MainWindow : Window
         BackupText.Foreground = count > 0 ? Brush("SuccessBrush") : Brush("MutedBrush");
 
         SetCableVisual(boot || cable);
+        ApplyAdapterState(modes);
         ApplyButtonState();
+    }
+
+    // the adapter tab's chip: on its own, linked to the controller, or in update mode (whose, the core checks)
+    private void ApplyAdapterState(IReadOnlyList<string> modes)
+    {
+        if (modes.Contains(DeviceMode.DonglePaired))
+            SetChip(AdapterChip, AdapterChipText, "Linked - turn the controller off", "WarnBrush", "#2A2113");
+        else if (modes.Contains(DeviceMode.Dongle))
+            SetChip(AdapterChip, AdapterChipText, "Connected", "SuccessBrush", "#16261F");
+        else if (modes.Contains(DeviceMode.Boot))
+            SetChip(AdapterChip, AdapterChipText, "Update mode", "WarnBrush", "#2A2113");
+        else
+            SetChip(AdapterChip, AdapterChipText, "Not found", "MutedBrush", "#1A2130");
+
+        var count = AdapterBackupCount();
+        AdapterBackupText.Text =
+            "Reads its whole flash twice and saves it next to your controller backups. The app refuses to write without a backup of this adapter. " +
+            (count switch
+            {
+                0 => "No adapter backups yet.",
+                1 => "1 adapter backup so far.",
+                _ => $"{count} adapter backups so far.",
+            });
+    }
+
+    private void SetChip(Border chip, TextBlock text, string label, string brush, string background)
+    {
+        text.Text = label;
+        text.Foreground = Brush(brush);
+        chip.Background = Solid(background);
     }
 
     // fades the drawn cable in over USB, and out when the controller is unplugged
@@ -358,6 +391,16 @@ public partial class MainWindow : Window
         var canWrite = ready && byCable && DisclaimerCheck.IsChecked == true;
         InstallButton.IsEnabled = canWrite && chosen;
         RestoreButton.IsEnabled = canWrite;
+
+        // the adapter on its own, or a device in update mode that the core checks is the adapter's bootloader
+        var adapter = !_modes.Contains(DeviceMode.DonglePaired)
+                      && _modes.Any(m => m is DeviceMode.Dongle or DeviceMode.Boot);
+        var adapterWrite = ready && adapter && AdapterDisclaimerCheck.IsChecked == true;
+        AdapterBackupButton.IsEnabled = ready && adapter;
+        AdapterCheckButton.IsEnabled = ready && adapter;
+        AdapterInstallButton.IsEnabled = adapterWrite;
+        AdapterRestoreButton.IsEnabled = adapterWrite;
+        AdapterInstallButton.ToolTip = adapterWrite ? null : "Plug in the adapter on its own and accept the notice below to enable this";
     }
 
     // runs one core operation on a background thread and streams its messages into the log
@@ -365,6 +408,7 @@ public partial class MainWindow : Window
     {
         SetBusy(true);
         ResultBanner.Visibility = Visibility.Collapsed;
+        AdapterResultBanner.Visibility = Visibility.Collapsed;
         SetStatus("Working...", StatusKind.Busy);
         Log(string.Empty);
         Log($"> {what}");
@@ -440,15 +484,20 @@ public partial class MainWindow : Window
         });
     }
 
+    // in the banner of the tab that is showing
     private void ShowResult(bool ok, string message)
     {
-        ResultBanner.Visibility = Visibility.Visible;
-        ResultBanner.Background = Solid(ok ? "#14261E" : "#2A1618");
-        ResultIcon.Data = (Geometry)FindResource(ok ? "IconCheck" : "IconWarning");
-        ResultIcon.Fill = BrushFor(ok ? StatusKind.Ok : StatusKind.Warn);
-        ResultText.Foreground = BrushFor(ok ? StatusKind.Ok : StatusKind.Warn);
-        ResultText.Text = message;
-        ResultBanner.BringIntoView();
+        var adapter = NavAdapter.IsChecked == true;
+        var banner = adapter ? AdapterResultBanner : ResultBanner;
+        var icon = adapter ? AdapterResultIcon : ResultIcon;
+        var text = adapter ? AdapterResultText : ResultText;
+        banner.Visibility = Visibility.Visible;
+        banner.Background = Solid(ok ? "#14261E" : "#2A1618");
+        icon.Data = (Geometry)FindResource(ok ? "IconCheck" : "IconWarning");
+        icon.Fill = BrushFor(ok ? StatusKind.Ok : StatusKind.Warn);
+        text.Foreground = BrushFor(ok ? StatusKind.Ok : StatusKind.Warn);
+        text.Text = message;
+        banner.BringIntoView();
     }
 
     // disables the buttons while the core works, and shows the progress strip
@@ -471,6 +520,18 @@ public partial class MainWindow : Window
         try
         {
             return Directory.Exists(_service.Store) ? Directory.GetFiles(_service.Store, "controller-*.bin").Length : 0;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    private int AdapterBackupCount()
+    {
+        try
+        {
+            return Dongle.Count(_service.Store);
         }
         catch
         {
@@ -506,11 +567,11 @@ public partial class MainWindow : Window
 
     private void Nav_Checked(object sender, RoutedEventArgs e)
     {
-        if (SetupView is null || AboutView is null)
+        if (SetupView is null || AdapterView is null || AboutView is null)
             return;
-        var about = NavAbout.IsChecked == true;
-        SetupView.Visibility = about ? Visibility.Collapsed : Visibility.Visible;
-        AboutView.Visibility = about ? Visibility.Visible : Visibility.Collapsed;
+        SetupView.Visibility = NavSetup.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        AdapterView.Visibility = NavAdapter.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        AboutView.Visibility = NavAbout.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async void Backup_Click(object sender, RoutedEventArgs e)
@@ -586,6 +647,76 @@ public partial class MainWindow : Window
         var accepted = DisclaimerCheck.IsChecked == true;
         InstallCard.BorderBrush = accepted ? Brush("SuccessBrush") : Solid("#3B2F7E");
         InstallButton.ToolTip = accepted ? null : "Accept the notice below to enable this";
+        ApplyButtonState();
+    }
+
+    private async void AdapterBackup_Click(object sender, RoutedEventArgs e)
+    {
+        if (!ConfirmWindow.Ask(this, "Back up the 2.4 GHz adapter?",
+                "This reads the adapter's whole flash twice and saves it in your app data. It writes nothing. " +
+                "Keep the backup: Install and Restore need it.",
+                "Back up"))
+            return;
+
+        if (await RunAsync("adapter backup", () => _service.DongleBackup(Log, ShowProgress)))
+            ShowResult(true, "Adapter backup saved. It holds the adapter's own bootloader and calibration, so keep it.");
+    }
+
+    private async void AdapterCheck_Click(object sender, RoutedEventArgs e)
+    {
+        _adapterPlan = null;
+        var ok = await RunAsync("adapter check", () => _service.DongleInstall(
+            new[] { DongleCatalog.Switch }, write: false, disclaimerAccepted: false, Log, ShowProgress, plan => _adapterPlan = plan));
+        if (!ok || _adapterPlan is null)
+            return;
+
+        ShowResult(true, _adapterPlan.Changes
+            ? $"Switch mode is not installed yet. Installing it rewrites {Plan.Count(_adapterPlan.DiffBytes, "byte")} of the adapter's firmware."
+            : "Switch mode is already installed. There is nothing to write.");
+    }
+
+    private async void AdapterInstall_Click(object sender, RoutedEventArgs e)
+    {
+        if (!ConfirmWindow.Ask(this, "Install Switch mode on the adapter?",
+                "The adapter restarts into update mode, its app is erased and rewritten, read back to verify, and it restarts. " +
+                "Keep it plugged in until this finishes. If it's interrupted, the adapter stays in update mode and Restore puts back your backup.",
+                "Install"))
+            return;
+
+        _adapterPlan = null;
+        var accepted = AdapterDisclaimerCheck.IsChecked == true;
+        var ok = await RunAsync("adapter install", () => _service.DongleInstall(
+            new[] { DongleCatalog.Switch }, write: true, disclaimerAccepted: accepted, Log, ShowProgress, plan => _adapterPlan = plan));
+        if (!ok)
+            return;
+
+        ShowResult(true, _adapterPlan?.Changes == true
+            ? "Switch mode installed and verified. Plug the adapter into the Switch or its dock and turn the controller on."
+            : "Switch mode was already installed, so nothing was written.");
+    }
+
+    private async void AdapterRestore_Click(object sender, RoutedEventArgs e)
+    {
+        if (!ConfirmWindow.Ask(this, "Restore the adapter?",
+                "This writes the adapter's original firmware from your backup, verifies it and restarts the adapter.",
+                "Restore"))
+            return;
+
+        _adapterPlan = null;
+        var accepted = AdapterDisclaimerCheck.IsChecked == true;
+        var ok = await RunAsync("adapter restore", () => _service.DongleRestore(
+            write: true, disclaimerAccepted: accepted, Log, ShowProgress, plan => _adapterPlan = plan));
+        if (!ok)
+            return;
+
+        ShowResult(true, _adapterPlan?.Changes == true
+            ? "The adapter's original firmware is back and verified."
+            : "The adapter already has its backup's firmware, so nothing was written.");
+    }
+
+    private void AdapterDisclaimer_Changed(object sender, RoutedEventArgs e)
+    {
+        AdapterInstallCard.BorderBrush = AdapterDisclaimerCheck.IsChecked == true ? Brush("SuccessBrush") : Solid("#3B2F7E");
         ApplyButtonState();
     }
 

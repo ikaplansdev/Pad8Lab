@@ -154,6 +154,6 @@ public static partial class BackupFile
         return null;
     }
 
-    [GeneratedRegex(@"controller-(\d{8}-\d{6})")]
+    [GeneratedRegex(@"(?:controller|dongle)-(\d{8}-\d{6})")]
     private static partial Regex BackupName();
 }

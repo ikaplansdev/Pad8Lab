@@ -1,6 +1,7 @@
 using Pad8Lab.Core.Hid;
 using Pad8Lab.Core.Ops;
 using Pad8Lab.Core.Profiles;
+using Pad8Lab.Core.Protocol;
 
 namespace Pad8Lab.Core;
 
@@ -109,6 +110,183 @@ public sealed class FlashService
 
         PlanAndWrite(device, write, MakePlan, Restored, log, progress, planned);
     });
+
+    private const string DongleAlone =
+        "Turn the controller off, so the dongle is connected on its own, then try again. Nothing was written.";
+    private const string DongleRestarted = "The dongle restarted with its new firmware.";
+    private const string DongleReplug = "Unplug the dongle and plug it back in.";
+    private const string DongleInstalled =
+        "Installed. {} Turn the controller on: with the dongle in a Switch or Switch 2, the console sees a wired controller.";
+    private const string DongleRestored = "Restored. {} Turn the controller on to use it as before.";
+
+    /// <summary>Full read-only backup of the 2.4 GHz dongle, connected on its own (or in its update mode).</summary>
+    public void DongleBackup(Action<string> log, Action<string, int, int> progress) => WithLock(() =>
+    {
+        var (device, boot) = PickDongle();
+        var protocol = device.Profile.Protocol;
+        using var channel = Open(device.Info, boot ? protocol.BootReportId : protocol.AppReportId);
+        var backup = Dongle.Take(channel, boot, Store, progress);
+        var name = Path.GetFileName(backup.FilePath);
+        LogFile.Write(Store, $"dongle backup {name} sha256 {backup.Sha256}");
+        log($"Backup saved as “{name}”. The dongle has {Dongle.Describe(backup.State)}.");
+        log(backup.FilePath);
+        log($"sha256 {backup.Sha256}");
+    });
+
+    /// <summary>Check (write: false) or install the dongle's tweaks, made from 8BitDo's 1.03 in one of the backups.</summary>
+    public void DongleInstall(IReadOnlyList<string> tweaks, bool write, bool disclaimerAccepted,
+        Action<string> log, Action<string, int, int> progress, Action<DonglePlan>? planned = null) => WithLock(() =>
+    {
+        NeedAccept(write, disclaimerAccepted);
+        LogFile.Write(Store, write ? "command dongle patch" : "command dongle check");
+        DongleChange(write, (current, _) =>
+        {
+            var stock = Dongle.FindStock(Store, current)
+                        ?? throw new OpException($"None of your dongle backups holds the original firmware {U2cDongle.FirmwareVersion:0.00}, " +
+                                                 "so nothing was written. Back up a dongle that still has it first.");
+            return Dongle.PlanInstall(current, stock, tweaks);
+        }, DongleInstalled, log, progress, planned);
+    });
+
+    /// <summary>Restore this dongle's newest backup with the original firmware, or else its newest recognised one.</summary>
+    public void DongleRestore(bool write, bool disclaimerAccepted,
+        Action<string> log, Action<string, int, int> progress, Action<DonglePlan>? planned = null) => WithLock(() =>
+    {
+        NeedAccept(write, disclaimerAccepted);
+        LogFile.Write(Store, "command dongle restore");
+        DongleChange(write, (current, backups) =>
+        {
+            var backup = backups.FirstOrDefault(b => b.State.Known && b.State.Recipes.Count == 0)
+                         ?? backups.FirstOrDefault(b => b.State.Known)
+                         ?? throw new OpException("None of this dongle's backups has firmware this app recognises, so nothing was written.");
+            return Dongle.PlanRestore(current, backup);
+        }, DongleRestored, log, progress, planned);
+    });
+
+    // reads the dongle where it is, plans, and only to write restarts it into its bootloader, which checks it all again
+    private void DongleChange(bool write, Func<byte[], IReadOnlyList<DongleBackup>, DonglePlan> makePlan, string doneTemplate,
+        Action<string> log, Action<string, int, int> progress, Action<DonglePlan>? planned)
+    {
+        var (device, boot) = PickDongle();
+        var protocol = device.Profile.Protocol;
+        byte[] unit;
+        byte[] current;
+        byte[] record;
+        using (var channel = Open(device.Info, boot ? protocol.BootReportId : protocol.AppReportId))
+        {
+            unit = Dongle.ReadUnit(channel, boot);
+            try
+            {
+                current = Dongle.Read(channel, boot, U2cDongle.Base, U2cDongle.BankSize);
+                record = Dongle.Read(channel, boot, U2cDongle.UpdateRecord, 0x24);
+            }
+            catch (ProtocolException e)
+            {
+                throw new OpException(e.Message);
+            }
+        }
+        if (Dongle.Staged(record))
+            throw new OpException(Dongle.StagedMessage);
+        var backups = Dongle.UnitBackups(Store, unit);
+        if (backups.Count == 0)
+            throw new OpException("There's no backup of this dongle. Back it up first, with the dongle connected on its own.");
+
+        var plan = makePlan(current, backups);
+        planned?.Invoke(plan);
+        if (!plan.Changes)
+        {
+            log("The dongle already has this firmware, so nothing was written.");
+            return;
+        }
+        if (!write)
+        {
+            log($"{Checked} {plan.Summary}");
+            return;
+        }
+        log(plan.Summary + " The app restarts the dongle into update mode to write, and checks it there again before erasing anything.");
+
+        var info = device.Info;
+        if (!boot)
+        {
+            using (var channel = Open(device.Info, protocol.AppReportId))
+            {
+                try
+                {
+                    protocol.EnterUpdateMode(channel);
+                }
+                catch (IOException)
+                {
+                    // the dongle may drop off before it acknowledges; only finding its bootloader below counts
+                }
+            }
+            info = WaitForMode(protocol.BootMode, BootWait)?.Info
+                   ?? throw new OpException("The dongle didn't restart into update mode, so nothing was written. Unplug it and plug it back in.");
+        }
+
+        IChannel bootChannel;
+        try
+        {
+            bootChannel = Open(info, protocol.BootReportId);
+        }
+        catch (Exception e) when (e is IOException or PermissionDeniedException)
+        {
+            throw new OpException($"{e.Message}. The dongle is in update mode and nothing was written. Unplug it and plug it back in.");
+        }
+
+        var erasing = false;
+        var wrote = false;
+        try
+        {
+            Dongle.Write(bootChannel, backups[0].Data, plan.Bank, progress, () => erasing = true);
+            wrote = true;
+        }
+        finally
+        {
+            try
+            {
+                if (wrote || (!boot && !erasing))   // never restart a half-written bank: the bootloader keeps update mode for Restore
+                    protocol.Restart(bootChannel);
+            }
+            catch (Exception)
+            {
+                // not coming back is said below; it mustn't hide what happened
+            }
+            finally
+            {
+                bootChannel.Dispose();
+            }
+        }
+
+        var back = WaitForMode(DeviceMode.Dongle, BackWait) is not null;
+        log(doneTemplate.Replace("{}", back ? DongleRestarted : DongleReplug));
+    }
+
+    // the dongle on its own: idle (2dc8:301c), or a bootloader that says it is the dongle's
+    private (Found Device, bool Boot) PickDongle()
+    {
+        var present = Find().Where(f => ControllerProfile.IsUsbMode(f.Mode)).ToList();
+        if (present.Any(f => f.Mode == DeviceMode.DonglePaired))
+            throw new OpException(DongleAlone);
+        var dongles = present.Where(f => f.Mode == DeviceMode.Dongle || (f.Mode == DeviceMode.Boot && IsDongleBoot(f))).ToList();
+        if (dongles.Count > 1)
+            throw new OpException("More than one dongle is connected. Unplug all but one.");
+        if (dongles.Count == 0)
+            throw new OpException("No dongle found on its own. Plug the dongle into this PC and turn the controller off, then try again.");
+        return (dongles[0], dongles[0].Mode == DeviceMode.Boot);
+    }
+
+    private static bool IsDongleBoot(Found found)
+    {
+        try
+        {
+            using var channel = Open(found.Info, found.Profile.Protocol.BootReportId);
+            return found.Profile.Protocol.Identify(channel) == U2cDongle.BootIdentity;
+        }
+        catch (Exception e) when (e is IOException or PermissionDeniedException or ProtocolException)
+        {
+            return false;
+        }
+    }
 
     // prints each device with the mode the toolkit sees
     public IReadOnlyList<string> DescribeDevices()

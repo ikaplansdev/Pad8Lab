@@ -31,6 +31,8 @@ Support is profile-based: **only the Ultimate 2C Wireless is registered today**,
 | **Fewer Bluetooth interruptions** | The Bluetooth connection interval is tuned so the pad stays responsive. |
 | **Finer stick movement (optional)** | Lowers the stick's small-movement threshold for more granular slow movement. This can make the sticks more responsive, with a possible increase in tiny movements while held still. |
 
+| **Switch mode for the 2.4 GHz adapter (experimental)** | The adapter shows up as a **wired Switch controller** (`0f0d:0092`, HORI style), so the controller works on a **Nintendo Switch or Switch 2** through the adapter, with no pairing. See [below](#switch-mode-for-the-24-ghz-adapter-experimental). |
+
 Everything else stays as it was. The tweaks only touch the firmware's application area; the bootloader, the calibration and the Bluetooth pairings are never modified.
 
 ### Why the flashing is needed
@@ -54,6 +56,17 @@ The tweaks are small edits to the firmware that runs **inside the controller**. 
 5. **Play.** Turn the controller on over Bluetooth. Windows shows it as an Xbox controller and games can make it vibrate.
 
 To go back, **restore your backup** the same way. The app puts back the newest backup that still holds the original firmware, so restoring also undoes the tweaks.
+
+### Switch mode for the 2.4 GHz adapter (experimental)
+
+The adapter that comes with the controller can be patched on its own, in the **2.4 GHz adapter** tab. The controller does not need any tweak for this.
+
+1. **Plug in the adapter on its own.** Turn the controller off, so the adapter isn't linked to it. The adapter must be on firmware **1.03**.
+2. **Back up the adapter.** The backup holds its bootloader and calibration; the app refuses to write without one.
+3. **Install Switch mode.** Tick the notice and press *Install*. The app restarts the adapter into update mode, rewrites its 40 KB app, reads it back and restarts it.
+4. **Play.** Plug the adapter into the Switch, Switch 2 or the dock and turn the controller on. The console sees a wired controller.
+
+The face buttons go by position (bottom = B, right = A, left = Y, top = X), Back and Start are − and +, and the back paddles are Capture. The adapter stays in Switch mode everywhere, on a PC too, until you press *Restore* in the same tab. If an install is interrupted, the adapter stays in update mode, and *Restore* works from there. This tweak is checked in emulation against the real firmware but is **not yet confirmed on every console**. The source and the tests are in [`firmware-src/dongle-switch`](firmware-src/dongle-switch).
 
 ### Recovery
 
@@ -104,7 +117,8 @@ src/Pad8Lab.Core/Hid/       Win32 HID discovery and transport
 src/Pad8Lab.Core/Ops/       backup, probe, plan, patch and restore
 src/Pad8Lab.Core/Profiles/  per-model profiles; only registered profiles appear in the app
 src/Pad8Lab.Core/Protocol/  app and bootloader protocols
-src/Pad8Lab/                the WPF desktop app (Setup and About tabs)
+src/Pad8Lab/                the WPF desktop app (Setup, 2.4 GHz adapter and About tabs)
+firmware-src/dongle-switch/ the adapter's Switch mode: TC32 source, build, patch reference and emulator test
 tests/Pad8Lab.Core.Tests/   unit tests for the parts that need no controller
 tests/ParityCheck/          proves the C# builder matches the validated reference image
 tests/HardwareCheck/        runs devices, backup and check from the console
