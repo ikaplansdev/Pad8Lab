@@ -18,7 +18,7 @@ The port was validated **byte for byte** against the original core: given the sa
 
 ## Descriptor and technique references
 
-- **GP2040-CE** — https://github.com/OpenStickCommunity/GP2040-CE — the HORI-style wired Switch pad identity and report layout that the adapter's Switch mode presents.
+- **GP2040-CE** — https://github.com/OpenStickCommunity/GP2040-CE — the HORI-style wired Switch pad identity and report layout that the Switch modes (the adapter's and the controller's over the cable) present.
 - The adapter's update stream (header last, unit check in the bootloader) follows the original toolkit's dongle support; jgus's dumps and protocol notes made the 1.03 adapter firmware readable.
 
 - **xpadneo** — https://github.com/atar-axis/xpadneo — the captured Xbox Series X|S Bluetooth HID report descriptor.

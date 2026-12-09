@@ -1,3 +1,4 @@
+using Pad8Lab.Core.Firmware;
 using Pad8Lab.Core.Hid;
 using Pad8Lab.Core.Ops;
 using Pad8Lab.Core.Profiles;
@@ -15,6 +16,11 @@ public sealed class FlashService
         "Installed. {} If you changed how the controller connects, remove it in Windows Settings \u2192 Bluetooth & devices and pair it again.";
     private const string Restored =
         "Restored. {} If how the controller connects changed, remove it in Windows Settings \u2192 Bluetooth & devices and pair it again.";
+    private const string SwitchInstalled =
+        "Installed. {} By cable a Switch or Switch 2 now sees a wired controller. " +
+        "To use it as an Xbox controller, or with this app again, hold X while plugging the cable in.";
+    private const string SwitchPadFound =
+        "A Switch-mode controller is connected. If it is the controller, unplug it and hold X while plugging the cable back in.";
     private const string NotEntered = "The controller didn't restart into update mode, so nothing was written. ";
     private const string InUpdateMode =
         "The controller is in update mode and nothing was written. Try again: the app installs and restores from there too.";
@@ -89,7 +95,8 @@ public sealed class FlashService
             return Patch.PlanPatch(device.Profile, channel, backup, stock, keys, mode);
         }
 
-        PlanAndWrite(device, write, MakePlan, Installed, log, progress, planned);
+        var done = keys.Contains(U2cFirmwareCatalog.CableSwitch) ? SwitchInstalled : Installed;
+        PlanAndWrite(device, write, MakePlan, done, log, progress, planned);
     });
 
     /// <summary>Restore this unit's newest recognised backup.</summary>
@@ -432,7 +439,8 @@ public sealed class FlashService
         var end = DateTime.UtcNow.AddSeconds(BackWait);
         while (DateTime.UtcNow < end)
         {
-            if (Find().Any(f => ControllerProfile.IsCableMode(f.Mode)))
+            // with cable_switch it comes back as a Switch pad unless X is held
+            if (Find().Any(f => ControllerProfile.IsCableMode(f.Mode) || f.Mode == DeviceMode.SwitchPad))
                 return true;
             Thread.Sleep(TimeSpan.FromSeconds(Step));
         }
@@ -448,6 +456,8 @@ public sealed class FlashService
         {
             if (present.Count > 0 && ControllerProfile.IsDongleMode(present[0].Mode))
                 throw new OpException("That is a wireless adapter, not the controller. Connect the controller by cable.");
+            if (present.Count == 0 && Find().Any(f => f.Mode == DeviceMode.SwitchPad))
+                throw new OpException(SwitchPadFound);
             var help = string.Join(" ", _registry.Profiles.Select(p => p.BootHelp).Distinct());
             var want = modes.Contains(DeviceMode.Cable) ? "by cable" : "in update mode. " + help;
             throw new OpException($"No controller found {want}");

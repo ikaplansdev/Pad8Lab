@@ -30,7 +30,7 @@ Support is profile-based: **only the Ultimate 2C Wireless is registered today**,
 | **Rumble over Bluetooth** | Games can make it vibrate over Bluetooth, which the stock firmware does not allow. Both motors work. |
 | **Fewer Bluetooth interruptions** | The Bluetooth connection interval is tuned so the pad stays responsive. |
 | **Finer stick movement (optional)** | Lowers the stick's small-movement threshold for more granular slow movement. This can make the sticks more responsive, with a possible increase in tiny movements while held still. |
-
+| **Switch wired controller (experimental, instead of Xbox)** | Plugged in by **USB-C**, the controller itself shows up as a **wired Switch controller** (`0f0d:0092`, HORI style), so it works on a **Nintendo Switch or Switch 2** with no adapter and no pairing. Hold **X** while plugging in for the usual Xbox pad. See [below](#switch-wired-controller-experimental). |
 | **Switch mode for the 2.4 GHz adapter (experimental)** | The adapter shows up as a **wired Switch controller** (`0f0d:0092`, HORI style), so the controller works on a **Nintendo Switch or Switch 2** through the adapter, with no pairing. See [below](#switch-mode-for-the-24-ghz-adapter-experimental). |
 
 Everything else stays as it was. The tweaks only touch the firmware's application area; the bootloader, the calibration and the Bluetooth pairings are never modified.
@@ -50,12 +50,22 @@ The tweaks are small edits to the firmware that runs **inside the controller**. 
 ## How to use
 
 1. **Back up.** Connect the controller **by cable** and press *Back up controller*. The backup is the safety net: it contains your unit's bootloader check, calibration and Bluetooth keys, and the app refuses to write anything without one.
-2. **Choose and check.** Select **XInput + rumble**, **Finer stick movement**, or both. Press *Check (no write)* to see what would change.
+2. **Choose and check.** Pick how the controller presents itself: **Xbox controller** (XInput + rumble over Bluetooth) or **Switch wired controller** (over the cable), or neither. **Finer stick movement** goes with either. Press *Check (no write)* to see what would change.
 3. **Install the tweaks.** Tick the disclaimer box and press *Install*. The app puts the controller into update mode, writes only the selected changes, verifies them and restarts it.
 4. **Reconnect.** Unplug the cable. Remove the controller in **Settings → Bluetooth & devices** and pair it again, so Windows re-reads the new description.
 5. **Play.** Turn the controller on over Bluetooth. Windows shows it as an Xbox controller and games can make it vibrate.
 
 To go back, **restore your backup** the same way. The app puts back the newest backup that still holds the original firmware, so restoring also undoes the tweaks.
+
+### Switch wired controller (experimental)
+
+Instead of **Xbox controller**, pick **Switch wired controller** in step 2 and install as usual. Afterwards:
+
+- **Plugged in by cable,** the controller is a wired Switch controller. Connect it to the Switch or Switch 2 (or the dock) with a USB-C data cable; there's nothing to pair. The buttons are mapped as for the adapter below.
+- **Holding X (the left face button) while plugging in,** it starts as the usual Xbox 360 pad for that session. That is also how Pad8Lab finds it again, to back it up, change the tweaks or restore. When the app sees a Switch-mode pad, it says so.
+- **Bluetooth and the 2.4 GHz adapter** work as before. The Xbox tweaks are the Bluetooth ones, so with this choice the controller stays stock over Bluetooth.
+
+Update mode (**LB + RB** while plugging in, controller off) works as always, and *Restore* from there puts 8BitDo's firmware back. This tweak is checked in emulation against the real 1.09 firmware but has **not yet been confirmed on a controller or a console**. The source and the tests are in [`firmware-src/cable-switch`](firmware-src/cable-switch).
 
 ### Switch mode for the 2.4 GHz adapter (experimental)
 

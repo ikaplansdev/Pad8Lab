@@ -192,7 +192,7 @@ public partial class MainWindow : Window
                             profile.BootHelp + " Restore works from there.";
     }
 
-    // one checkbox per choice, with a short title and the core's hint
+    // one checkbox per choice, with a short title and the core's hint; ticking one of a group unticks the rest
     private void BuildChoices()
     {
         for (var i = 0; i < Tweaks.Choices.Count; i++)
@@ -222,7 +222,7 @@ public partial class MainWindow : Window
                 Content = text,
                 Tag = choice,
                 IsChecked = choice.DefaultOn,
-                Margin = new Thickness(0, 0, i == 0 ? 14 : 0, 0),
+                Margin = new Thickness(0, 0, i < Tweaks.Choices.Count - 1 ? 14 : 0, 0),
             };
             AutomationProperties.SetName(check, choice.Title);
             check.Checked += Choice_Changed;
@@ -231,7 +231,18 @@ public partial class MainWindow : Window
         }
     }
 
-    private void Choice_Changed(object sender, RoutedEventArgs e) => ApplyButtonState();
+    private void Choice_Changed(object sender, RoutedEventArgs e)
+    {
+        if (sender is CheckBox { IsChecked: true, Tag: Choice { OneOf: { } group } picked })
+        {
+            foreach (var other in ChoiceList.Children.OfType<CheckBox>())
+            {
+                if (other.Tag is Choice choice && choice.OneOf == group && !ReferenceEquals(choice, picked))
+                    other.IsChecked = false;
+            }
+        }
+        ApplyButtonState();
+    }
 
     // the keys of every ticked choice, plus the ring code they need
     private IReadOnlyList<string> SelectedTweaks()
@@ -257,6 +268,7 @@ public partial class MainWindow : Window
         var cable = modes.Any(ControllerProfile.IsCableMode);
         var bluetooth = modes.Any(m => m.StartsWith("bluetooth", StringComparison.Ordinal));
         var dongle = modes.Any(ControllerProfile.IsDongleMode);
+        var switchPad = modes.Contains(DeviceMode.SwitchPad);
 
         if (boot)
         {
@@ -281,6 +293,14 @@ public partial class MainWindow : Window
             ConnectionChipText.Foreground = Brush("Accent2Brush");
             ConnectionChip.Background = Solid("#11222B");
             ConnectionText.Text = "Wireless";
+        }
+        else if (switchPad)
+        {
+            SetStatus("Switch mode - hold X while plugging in to flash", StatusKind.Warn);
+            ConnectionChipText.Text = "Switch mode";
+            ConnectionChipText.Foreground = Brush("WarnBrush");
+            ConnectionChip.Background = Solid("#2A2113");
+            ConnectionText.Text = "USB-C cable (Switch)";
         }
         else if (dongle)
         {

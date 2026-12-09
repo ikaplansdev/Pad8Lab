@@ -463,7 +463,7 @@
                                     <StackPanel Grid.Column="1" Margin="12,1,14,0">
                                         <TextBlock Text="Install the tweaks" Style="{StaticResource H2}"/>
                                         <TextBlock x:Name="InstallHelpText" Style="{StaticResource Muted}" Margin="0,3,0,0"
-                                                   Text="Choose either option or both. Only selected tweaks are installed and verified."/>
+                                                   Text="Present it as an Xbox or a Switch controller, or neither; finer sticks go with either. Only selected tweaks are installed and verified."/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="2" VerticalAlignment="Center">
                                         <Button x:Name="InstallButton" AutomationProperties.AutomationId="InstallButton" Style="{StaticResource PrimaryButton}" Width="186"
@@ -479,9 +479,9 @@
                                                 Content="Check first (no write)"/>
                                     </StackPanel>
 
-                                    <!-- two independent tweaks, both visible so nobody has to hunt for them -->
+                                    <!-- Xbox or Switch (one at most) and finer sticks, all visible so nobody has to hunt for them -->
                                     <UniformGrid x:Name="ChoiceList" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2"
-                                                 Columns="2" Margin="12,10,0,0"/>
+                                                 Columns="3" Margin="12,10,0,0"/>
 
                                     <Rectangle Grid.Row="2" Grid.ColumnSpan="3" Height="1" Fill="#2A3150" Margin="0,10,0,8"/>
 
