@@ -21,6 +21,10 @@ public sealed record DeviceMode(
     public const string Bluetooth = "bluetooth";
     public const string BluetoothXbox = "bluetooth_xbox";
 
+    /// <summary>A wired Switch pad (0f0d:0092): the controller with cable_switch, or the adapter with dongle_switch.
+    /// It has no update channel; the controller leaves it when X is held while plugging in.</summary>
+    public const string SwitchPad = "switch_pad";
+
     public bool Matches(DeviceInfo device) =>
         device.Vendor == Vendor
         && device.Product == Product

@@ -7,7 +7,7 @@ using Pad8Lab.Core.Protocol;
 namespace Pad8Lab.Core.Ops;
 
 /// <summary>An operation refused or failed; the message says why and what to do.</summary>
-public sealed class OpException : Exception
+public class OpException : Exception
 {
     public OpException(string message) : base(message)
     {

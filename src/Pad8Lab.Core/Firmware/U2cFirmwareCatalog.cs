@@ -79,6 +79,7 @@ public sealed class U2cFirmwareCatalog : IFirmwareCatalog
                 Edit(0x17994, Convert.FromHexString("ffffff")),
                 Edit(0x17998, Convert.FromHexString("5e048e02")),
             }),
+            CableSwitchRecipe(Blob("cable.bin")),
             new("dim_leds", "Dimmer LEDs", Array.Empty<string>(), new[]
             {
                 Edit(0x7738, Blob("led.bin")),
@@ -173,6 +174,36 @@ public sealed class U2cFirmwareCatalog : IFirmwareCatalog
         }));
 
         return (list.ToDictionary(r => r.Key, StringComparer.Ordinal), list.Select(r => r.Key).ToArray());
+    }
+
+    /// <summary>The controller comes up as a wired Switch controller over the cable (Xbox if X is held while plugging in).</summary>
+    public const string CableSwitch = "cable_switch";
+
+    // 1.09's D-input report builder (flash code, only its D-input sender calls it); cable.bin (firmware-src/cable-switch)
+    // replaces it: cable_report at its start, cable_mode CableModeOffset bytes in
+    public const int CableSlot = 0xEDE8;
+    public const int CableSlotEnd = 0xEFE4;
+    public const int CableModeOffset = 0x13C;
+    public const int CableModeCall = 0xF068;   // the cable's mode chooser: its default bl set_xinput
+
+    /// <summary>Switch mode over the cable: cable.bin in the D-input builder's slot, the D-input descriptors as the Switch's.</summary>
+    public static Recipe CableSwitchRecipe(byte[] blob)
+    {
+        var slot = CableSlotEnd - CableSlot;
+        if (blob.Length > slot)
+            throw new RecipeException("cable.bin doesn't fit the slot it replaces.");
+        var length = (byte)DongleCatalog.SwitchReportMap.Length;
+        return new Recipe(CableSwitch, "Switch controller over cable", Array.Empty<string>(), new[]
+        {
+            Edit(CableModeCall, DongleCatalog.Bl(CableModeCall, CableSlot + CableModeOffset)),   // the default: cable_mode
+            Edit(CableSlot, blob.Pad(slot)),                                                     // cable_report and cable_mode
+            Edit(0x17AFC, DongleCatalog.SwitchVidPid),                    // the D-input device descriptor: 0f0d:0092
+            Edit(0x17984, DongleCatalog.SwitchVidPid),                    // ... and the battery-less 2C Wired's
+            Edit(0x179E1, new[] { length }),                              // the configuration's report map length
+            Edit(0x17C18, new[] { length }),                              // the interface block's copy of it
+            Edit(0x17B74, DongleCatalog.SwitchReportMap.Pad(0x91)),       // the D-input report map, in its 145-byte slot
+            Edit(0xE82E, new[] { length, (byte)0xA3 }),                   // movs r3, #length where the map is sent
+        });
     }
 
     private static Edit Edit(int addr, byte[] @new, string? supersededBy = null, byte[][]? accepts = null) =>

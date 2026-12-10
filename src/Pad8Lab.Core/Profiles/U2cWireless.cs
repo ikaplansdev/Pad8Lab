@@ -45,6 +45,7 @@ public static class U2cWireless
             new(0x2DC8, 0x301C, 0xFFA0, DeviceMode.Dongle),
             new(0x045E, 0x0B13, null, DeviceMode.BluetoothXbox, BluetoothOnly: true, Once: true),
             new(0x2DC8, 0x301B, null, DeviceMode.Bluetooth, BluetoothOnly: true, Once: true),
+            new(0x0F0D, 0x0092, null, DeviceMode.SwitchPad, Once: true),
         },
         new[]
         {

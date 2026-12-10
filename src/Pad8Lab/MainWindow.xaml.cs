@@ -10,6 +10,7 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using Pad8Lab.Core;
+using Pad8Lab.Core.Firmware;
 using Pad8Lab.Core.Ops;
 using Pad8Lab.Core.Profiles;
 
@@ -28,11 +29,14 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _watchTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private bool _busy;
     private bool _probing;
+    private DeviceFirmware? _controllerFirmware;   // the version read from the connected controller's header
+    private string? _firmwareState;                  // "original" or "tweaked", once a check or a write has said
     private bool _cableShown;
     private IReadOnlyList<string> _modes = Array.Empty<string>();
     private string _deviceSignature = string.Empty;
     private bool _planChanges;
     private int _planDiffBytes;
+    private DonglePlan? _adapterPlan;
     private ControllerProfile _profile = ProfileRegistry.Default.Profiles[0];
 
     private enum StatusKind
@@ -116,6 +120,7 @@ public partial class MainWindow : Window
             _modes = found.Select(f => f.Mode).ToList();
             UseProfile(found.Select(f => f.Profile).FirstOrDefault());
             ApplyDeviceState(_modes);
+            await ShowFirmwareVersionsAsync();
         }
         catch (Exception ex)
         {
@@ -154,6 +159,7 @@ public partial class MainWindow : Window
 
             _modes = modes;
             ApplyDeviceState(modes);
+            await ShowFirmwareVersionsAsync();
         }
         catch
         {
@@ -190,7 +196,7 @@ public partial class MainWindow : Window
                             profile.BootHelp + " Restore works from there.";
     }
 
-    // one checkbox per choice, with a short title and the core's hint
+    // one checkbox per choice, with a short title and the core's hint; ticking one of a group unticks the rest
     private void BuildChoices()
     {
         for (var i = 0; i < Tweaks.Choices.Count; i++)
@@ -220,7 +226,7 @@ public partial class MainWindow : Window
                 Content = text,
                 Tag = choice,
                 IsChecked = choice.DefaultOn,
-                Margin = new Thickness(0, 0, i == 0 ? 14 : 0, 0),
+                Margin = new Thickness(0, 0, i < Tweaks.Choices.Count - 1 ? 14 : 0, 0),
             };
             AutomationProperties.SetName(check, choice.Title);
             check.Checked += Choice_Changed;
@@ -229,7 +235,18 @@ public partial class MainWindow : Window
         }
     }
 
-    private void Choice_Changed(object sender, RoutedEventArgs e) => ApplyButtonState();
+    private void Choice_Changed(object sender, RoutedEventArgs e)
+    {
+        if (sender is CheckBox { IsChecked: true, Tag: Choice { OneOf: { } group } picked })
+        {
+            foreach (var other in ChoiceList.Children.OfType<CheckBox>())
+            {
+                if (other.Tag is Choice choice && choice.OneOf == group && !ReferenceEquals(choice, picked))
+                    other.IsChecked = false;
+            }
+        }
+        ApplyButtonState();
+    }
 
     // the keys of every ticked choice, plus the ring code they need
     private IReadOnlyList<string> SelectedTweaks()
@@ -255,6 +272,7 @@ public partial class MainWindow : Window
         var cable = modes.Any(ControllerProfile.IsCableMode);
         var bluetooth = modes.Any(m => m.StartsWith("bluetooth", StringComparison.Ordinal));
         var dongle = modes.Any(ControllerProfile.IsDongleMode);
+        var switchPad = modes.Contains(DeviceMode.SwitchPad);
 
         if (boot)
         {
@@ -279,6 +297,14 @@ public partial class MainWindow : Window
             ConnectionChipText.Foreground = Brush("Accent2Brush");
             ConnectionChip.Background = Solid("#11222B");
             ConnectionText.Text = "Wireless";
+        }
+        else if (switchPad)
+        {
+            SetStatus("Switch mode - hold X while plugging in to flash", StatusKind.Warn);
+            ConnectionChipText.Text = "Switch mode";
+            ConnectionChipText.Foreground = Brush("WarnBrush");
+            ConnectionChip.Background = Solid("#2A2113");
+            ConnectionText.Text = "USB-C cable (Switch)";
         }
         else if (dongle)
         {
@@ -307,7 +333,38 @@ public partial class MainWindow : Window
         BackupText.Foreground = count > 0 ? Brush("SuccessBrush") : Brush("MutedBrush");
 
         SetCableVisual(boot || cable);
+        ApplyAdapterState(modes);
         ApplyButtonState();
+    }
+
+    // the adapter tab's chip: on its own, linked to the controller, or in update mode (whose, the core checks)
+    private void ApplyAdapterState(IReadOnlyList<string> modes)
+    {
+        if (modes.Contains(DeviceMode.DonglePaired))
+            SetChip(AdapterChip, AdapterChipText, "Linked - turn the controller off", "WarnBrush", "#2A2113");
+        else if (modes.Contains(DeviceMode.Dongle))
+            SetChip(AdapterChip, AdapterChipText, "Connected", "SuccessBrush", "#16261F");
+        else if (modes.Contains(DeviceMode.Boot))
+            SetChip(AdapterChip, AdapterChipText, "Update mode", "WarnBrush", "#2A2113");
+        else
+            SetChip(AdapterChip, AdapterChipText, "Not found", "MutedBrush", "#1A2130");
+
+        var count = AdapterBackupCount();
+        AdapterBackupText.Text =
+            "Reads its whole flash twice and saves it next to your controller backups. The app refuses to write without a backup of this adapter. " +
+            (count switch
+            {
+                0 => "No adapter backups yet.",
+                1 => "1 adapter backup so far.",
+                _ => $"{count} adapter backups so far.",
+            });
+    }
+
+    private void SetChip(Border chip, TextBlock text, string label, string brush, string background)
+    {
+        text.Text = label;
+        text.Foreground = Brush(brush);
+        chip.Background = Solid(background);
     }
 
     // fades the drawn cable in over USB, and out when the controller is unplugged
@@ -358,13 +415,26 @@ public partial class MainWindow : Window
         var canWrite = ready && byCable && DisclaimerCheck.IsChecked == true;
         InstallButton.IsEnabled = canWrite && chosen;
         RestoreButton.IsEnabled = canWrite;
+
+        // the adapter on its own, or a device in update mode that the core checks is the adapter's bootloader
+        var adapter = !_modes.Contains(DeviceMode.DonglePaired)
+                      && _modes.Any(m => m is DeviceMode.Dongle or DeviceMode.Boot);
+        var adapterWrite = ready && adapter && AdapterDisclaimerCheck.IsChecked == true;
+        AdapterBackupButton.IsEnabled = ready && adapter;
+        AdapterCheckButton.IsEnabled = ready && adapter;
+        AdapterInstallButton.IsEnabled = adapterWrite;
+        AdapterRestoreButton.IsEnabled = adapterWrite;
+        AdapterInstallButton.ToolTip = adapterWrite ? null : "Plug in the adapter on its own and accept the notice below to enable this";
     }
 
     // runs one core operation on a background thread and streams its messages into the log
     private async Task<bool> RunAsync(string what, Action action)
     {
         SetBusy(true);
+        while (_probing)   // a background read of the firmware version holds the device for a moment
+            await Task.Delay(50);
         ResultBanner.Visibility = Visibility.Collapsed;
+        AdapterResultBanner.Visibility = Visibility.Collapsed;
         SetStatus("Working...", StatusKind.Busy);
         Log(string.Empty);
         Log($"> {what}");
@@ -415,9 +485,77 @@ public partial class MainWindow : Window
         var installed = !plan.BankA && plan.OtherSectors.Count == 0;
         _planChanges = !installed;
         _planDiffBytes = plan.DiffBytes;
-        Dispatcher.BeginInvoke(
-            () => SetFirmware(installed ? "Tweaked" : $"Original {_profile.Primary.Version:0.00}",
-                installed ? StatusKind.Ok : StatusKind.Muted));
+        Dispatcher.BeginInvoke(() =>
+        {
+            _firmwareState = installed ? "tweaked" : "original";
+            ShowControllerFirmware();
+        });
+    }
+
+    // reads the firmware version on what is connected (each bank's 16-byte header, read-only) and shows it
+    private async Task ShowFirmwareVersionsAsync()
+    {
+        IReadOnlyList<DeviceFirmware> read;
+        try
+        {
+            read = await Task.Run(() => _service.FirmwareVersions());
+        }
+        catch
+        {
+            return;   // the version is a courtesy: not reading it must not disturb anything else
+        }
+
+        var controller = read.FirstOrDefault(f => !f.Dongle);
+        if (controller is not null && controller != _controllerFirmware)
+            Log($"controller firmware {VersionWords(controller.Version)}");
+        if (controller is not null || !_modes.Any(m => ControllerProfile.IsCableMode(m) || m == DeviceMode.Boot))
+        {
+            if (controller?.Version != _controllerFirmware?.Version)
+                _firmwareState = null;
+            _controllerFirmware = controller;
+        }
+        ShowControllerFirmware();
+
+        var adapter = read.FirstOrDefault(f => f.Dongle);
+        if (adapter is null)
+        {
+            AdapterFirmwareText.Visibility = Visibility.Collapsed;
+            return;
+        }
+        Log($"adapter firmware {VersionWords(adapter.Version)}");
+        var supported = adapter.Version is { } v && Math.Abs(v - U2cDongle.FirmwareVersion) < 1e-6;
+        AdapterFirmwareText.Text = adapter.Version is null
+            ? "Firmware: none complete. If an install was interrupted, Restore puts back your backup."
+            : supported
+                ? $"Firmware {FirmwareHeader.Text(adapter.Version)}, which Switch mode is built on."
+                : $"Firmware {FirmwareHeader.Text(adapter.Version)}: Switch mode needs {U2cDongle.FirmwareVersion:0.00}. " +
+                  $"Update the adapter with 8BitDo's updater first, then back it up here.";
+        AdapterFirmwareText.Foreground = Brush(supported ? "SuccessBrush" : "WarnBrush");
+        AdapterFirmwareText.Visibility = Visibility.Visible;
+    }
+
+    private static string VersionWords(double? version) =>
+        FirmwareHeader.Text(version) ?? "not complete (no app header)";
+
+    // the controller's version, and once known whether it is original or tweaked
+    private void ShowControllerFirmware()
+    {
+        var version = _controllerFirmware?.Version;
+        if (_controllerFirmware is null)
+        {
+            if (_firmwareState is null)
+                SetFirmware("Not checked", StatusKind.Muted);
+            else
+                SetFirmware(_firmwareState == "tweaked" ? "Tweaked" : $"Original {_profile.Primary.Version:0.00}",
+                    _firmwareState == "tweaked" ? StatusKind.Ok : StatusKind.Muted);
+        }
+        else if (version is null)
+            SetFirmware("No complete firmware", StatusKind.Warn);
+        else if (!_profile.Supports(version.Value))
+            SetFirmware($"{FirmwareHeader.Text(version)} - not supported", StatusKind.Warn);
+        else
+            SetFirmware(_firmwareState is null ? FirmwareHeader.Text(version)! : $"{FirmwareHeader.Text(version)} · {_firmwareState}",
+                _firmwareState == "tweaked" ? StatusKind.Ok : StatusKind.Muted);
     }
 
     private void SetFirmware(string text, StatusKind kind)
@@ -440,15 +578,20 @@ public partial class MainWindow : Window
         });
     }
 
+    // in the banner of the tab that is showing
     private void ShowResult(bool ok, string message)
     {
-        ResultBanner.Visibility = Visibility.Visible;
-        ResultBanner.Background = Solid(ok ? "#14261E" : "#2A1618");
-        ResultIcon.Data = (Geometry)FindResource(ok ? "IconCheck" : "IconWarning");
-        ResultIcon.Fill = BrushFor(ok ? StatusKind.Ok : StatusKind.Warn);
-        ResultText.Foreground = BrushFor(ok ? StatusKind.Ok : StatusKind.Warn);
-        ResultText.Text = message;
-        ResultBanner.BringIntoView();
+        var adapter = NavAdapter.IsChecked == true;
+        var banner = adapter ? AdapterResultBanner : ResultBanner;
+        var icon = adapter ? AdapterResultIcon : ResultIcon;
+        var text = adapter ? AdapterResultText : ResultText;
+        banner.Visibility = Visibility.Visible;
+        banner.Background = Solid(ok ? "#14261E" : "#2A1618");
+        icon.Data = (Geometry)FindResource(ok ? "IconCheck" : "IconWarning");
+        icon.Fill = BrushFor(ok ? StatusKind.Ok : StatusKind.Warn);
+        text.Foreground = BrushFor(ok ? StatusKind.Ok : StatusKind.Warn);
+        text.Text = message;
+        banner.BringIntoView();
     }
 
     // disables the buttons while the core works, and shows the progress strip
@@ -471,6 +614,18 @@ public partial class MainWindow : Window
         try
         {
             return Directory.Exists(_service.Store) ? Directory.GetFiles(_service.Store, "controller-*.bin").Length : 0;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    private int AdapterBackupCount()
+    {
+        try
+        {
+            return Dongle.Count(_service.Store);
         }
         catch
         {
@@ -506,11 +661,11 @@ public partial class MainWindow : Window
 
     private void Nav_Checked(object sender, RoutedEventArgs e)
     {
-        if (SetupView is null || AboutView is null)
+        if (SetupView is null || AdapterView is null || AboutView is null)
             return;
-        var about = NavAbout.IsChecked == true;
-        SetupView.Visibility = about ? Visibility.Collapsed : Visibility.Visible;
-        AboutView.Visibility = about ? Visibility.Visible : Visibility.Collapsed;
+        SetupView.Visibility = NavSetup.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        AdapterView.Visibility = NavAdapter.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        AboutView.Visibility = NavAbout.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async void Backup_Click(object sender, RoutedEventArgs e)
@@ -555,7 +710,8 @@ public partial class MainWindow : Window
         if (!ok)
             return;
 
-        SetFirmware("Tweaked", StatusKind.Ok);
+        _firmwareState = "tweaked";
+        ShowControllerFirmware();
         ShowResult(true, _planChanges
             ? "Installed and verified. Unplug the cable and reconnect the controller; if Windows shows it as a new device, remove it in Settings and pair it again."
             : "The tweaks were already installed, so nothing was written.");
@@ -575,7 +731,8 @@ public partial class MainWindow : Window
         if (!ok)
             return;
 
-        SetFirmware($"Original {_profile.Primary.Version:0.00}", StatusKind.Muted);
+        _firmwareState = "original";
+        ShowControllerFirmware();
         ShowResult(true, _planChanges
             ? "Original firmware restored and verified. Reconnect the controller; if Windows still shows its old identity, remove it in Settings and pair it again."
             : "The controller already has the original firmware, so nothing was written.");
@@ -586,6 +743,102 @@ public partial class MainWindow : Window
         var accepted = DisclaimerCheck.IsChecked == true;
         InstallCard.BorderBrush = accepted ? Brush("SuccessBrush") : Solid("#3B2F7E");
         InstallButton.ToolTip = accepted ? null : "Accept the notice below to enable this";
+        ApplyButtonState();
+    }
+
+    private async void AdapterBackup_Click(object sender, RoutedEventArgs e)
+    {
+        if (!ConfirmWindow.Ask(this, "Back up the 2.4 GHz adapter?",
+                "This reads the adapter's whole flash twice and saves it in your app data. It writes nothing. " +
+                "Keep the backup: Install and Restore need it.",
+                "Back up"))
+            return;
+
+        if (await RunAsync("adapter backup", () => _service.DongleBackup(Log, ShowProgress)))
+            ShowResult(true, "Adapter backup saved. It holds the adapter's own bootloader and calibration, so keep it.");
+    }
+
+    private async void AdapterCheck_Click(object sender, RoutedEventArgs e)
+    {
+        _adapterPlan = null;
+        var ok = await RunAsync("adapter check", () => _service.DongleInstall(
+            new[] { DongleCatalog.Switch }, write: false, disclaimerAccepted: false, Log, ShowProgress, plan => _adapterPlan = plan));
+        if (!ok || _adapterPlan is null)
+            return;
+
+        ShowResult(true, _adapterPlan.Changes
+            ? $"Switch mode is not installed yet. Installing it rewrites {Plan.Count(_adapterPlan.DiffBytes, "byte")} of the adapter's firmware."
+            : "Switch mode is already installed. There is nothing to write.");
+    }
+
+    private async void AdapterInstall_Click(object sender, RoutedEventArgs e)
+    {
+        if (!ConfirmWindow.Ask(this, "Install Switch mode on the adapter?",
+                "The adapter restarts into update mode, its app is erased and rewritten, read back to verify, and it restarts. " +
+                "Keep it plugged in until this finishes. If it's interrupted, the adapter stays in update mode and Restore puts back your backup.",
+                "Install"))
+            return;
+
+        _adapterPlan = null;
+        var accepted = AdapterDisclaimerCheck.IsChecked == true;
+        var ok = await RunAsync("adapter install", () => _service.DongleInstall(
+            new[] { DongleCatalog.Switch }, write: true, disclaimerAccepted: accepted, Log, ShowProgress, plan => _adapterPlan = plan));
+        if (!ok)
+            return;
+
+        ShowResult(true, _adapterPlan?.Changes == true
+            ? "Switch mode installed and verified. Plug the adapter into the Switch or its dock and turn the controller on."
+            : "Switch mode was already installed, so nothing was written.");
+    }
+
+    private async void AdapterRestore_Click(object sender, RoutedEventArgs e)
+    {
+        if (!ConfirmWindow.Ask(this, "Restore the adapter?",
+                "This writes the adapter's original firmware from your backup, verifies it and restarts the adapter.",
+                "Restore"))
+            return;
+
+        _adapterPlan = null;
+        var accepted = AdapterDisclaimerCheck.IsChecked == true;
+        UnrecognisedBackupException? onlyUnrecognised = null;
+        var ok = await RunAsync("adapter restore", () =>
+        {
+            try
+            {
+                _service.DongleRestore(write: true, disclaimerAccepted: accepted, Log, ShowProgress, plan => _adapterPlan = plan);
+            }
+            catch (UnrecognisedBackupException ex)
+            {
+                onlyUnrecognised = ex;
+                throw;
+            }
+        });
+
+        // only the adapter's own backups of a version the app doesn't know (8BitDo's 1.00, say): the user decides
+        if (!ok && onlyUnrecognised is { } only)
+        {
+            var version = FirmwareHeader.Text(only.Version);
+            if (!ConfirmWindow.Ask(this, $"Restore firmware {version}?",
+                    $"This adapter's backups only hold firmware {version}, which this app doesn't recognise, so it can't check " +
+                    $"that firmware the way it checks {U2cDongle.FirmwareVersion:0.00}. It puts back “{only.BackupName}” exactly as it was " +
+                    "read from this adapter, verifies the write and restarts the adapter.",
+                    "Restore anyway"))
+                return;
+
+            ok = await RunAsync("adapter restore (unrecognised backup)", () => _service.DongleRestore(
+                write: true, disclaimerAccepted: accepted, Log, ShowProgress, plan => _adapterPlan = plan, forceUnknown: true));
+        }
+        if (!ok)
+            return;
+
+        ShowResult(true, _adapterPlan?.Changes == true
+            ? "The adapter's original firmware is back and verified."
+            : "The adapter already has its backup's firmware, so nothing was written.");
+    }
+
+    private void AdapterDisclaimer_Changed(object sender, RoutedEventArgs e)
+    {
+        AdapterInstallCard.BorderBrush = AdapterDisclaimerCheck.IsChecked == true ? Brush("SuccessBrush") : Solid("#3B2F7E");
         ApplyButtonState();
     }
 

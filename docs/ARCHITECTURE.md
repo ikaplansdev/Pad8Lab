@@ -40,6 +40,17 @@ App/Boot          FlashLayout, catalogs   Native, HidTransport, DeviceInfo
 - **`Firmware`** holds the flash map, the tweak table and the image builder for each firmware version.
 - **`Hid`** wraps the Win32 calls and the HID channel.
 
+The 2.4 GHz adapter sits beside the controller profiles rather than in them: `Profiles/U2cDongle` holds its flash
+map, `Firmware/DongleCatalog` its hash-checked Switch-mode edits and recogniser, and `Ops/Dongle` its backup,
+plan and write stream. `FlashService.DongleBackup`, `DongleInstall` and `DongleRestore` orchestrate them. The
+TC32 code the Switch mode adds is built from `firmware-src/dongle-switch`.
+
+The controller's own Switch mode over the cable is an ordinary recipe, `cable_switch` in `U2cFirmwareCatalog`,
+built from `firmware-src/cable-switch` and sharing the adapter's identity and report map. `Tweaks.Choices` puts it
+and the Xbox choice in one `OneOf` group, which the window keeps to at most one. The profile recognises the
+resulting pad (`0f0d:0092`) as `DeviceMode.SwitchPad`, which is never a USB mode: the app only explains how to
+leave it (hold X while plugging in) and counts it as the controller coming back after an install.
+
 Dependencies point downwards only. `Profiles` may reference `Firmware`, `Protocol` and `Hid`; `Ops`
 may reference all of them; the UI depends on `FlashService` and the profile types it displays.
 
@@ -71,6 +82,12 @@ guide. `ProfileRegistry.Default` is the only list that determines what the app s
   `Plan.CheckRanges`.
 - `ParityCheck` needs a full backup of a stock unit. It rebuilds the firmware and compares the size,
   SHA-256, recognised tweaks and the stock hash against the validated reference image.
+- The adapter's tests build Switch mode on a synthetic stock bank, check every edit's place and encoding, and run
+  the write stream against a simulated bootloader. With `PAD8LAB_DONGLE_IMAGE` set to a real 1.03 backup, they also
+  compare the result with `firmware-src/dongle-switch/patch.py`'s.
+- The controller's Switch-mode tests check `cable_switch`'s edits and its place beside the other tweaks. With
+  `PAD8LAB_CONTROLLER_FIRMWARE` set to 8BitDo's 1.09 (`.dat`, bank A or a backup), they also compare the built bank
+  with `firmware-src/cable-switch/patch.py`'s.
 - `HardwareCheck` exercises the read-only paths on real hardware.
 - CI builds the whole solution and runs the unit tests on Windows on every push and pull request.
   Hardware tests stay manual because backups contain unit-specific data and must never be committed.

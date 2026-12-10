@@ -128,7 +128,7 @@ public sealed class FirmwareCatalogTests
     public void Choices_match_the_catalog()
     {
         Assert.Equal("ring", Catalog.All[Tweaks.RingBase].Group);
-        Assert.Equal(2, Tweaks.Choices.Count);
+        Assert.Equal(3, Tweaks.Choices.Count);
         Assert.Contains(Tweaks.Choices, choice => choice.DefaultOn);
         Assert.Contains(Tweaks.Choices, choice => !choice.DefaultOn);
         Assert.Contains(Tweaks.Choices, choice =>

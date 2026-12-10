@@ -58,8 +58,9 @@ public static class AppProtocol
     /// <summary>Restarts the controller into update mode. No reply.</summary>
     public static void EnterUpdateMode(IChannel channel) => Command(channel, 0x51, 0x00);
 
-    /// <summary>Make reads work. Returns "cold", "session" or "unprotect" (what had to be sent), or null.</summary>
-    public static string? OpenSession(IChannel channel)
+    /// <summary>Make reads work. Returns "cold", "session" or "unprotect" (what had to be sent), or null. Without
+    /// unprotect it stops at the session request, for reads the user didn't ask for.</summary>
+    public static string? OpenSession(IChannel channel, bool unprotect = true)
     {
         if (Read(channel, 0x10000, 16, tries: 2) is not null)
             return "cold";
@@ -71,6 +72,8 @@ public static class AppProtocol
                 return "session";
         }
 
+        if (!unprotect)
+            return null;
         channel.Xfer(WriteUnprotect, 0.8);
         Thread.Sleep(20);
         return Read(channel, 0x10000, 16, tries: 3) is not null ? "unprotect" : null;
