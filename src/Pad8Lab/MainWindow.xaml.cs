@@ -29,6 +29,8 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _watchTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private bool _busy;
     private bool _probing;
+    private DeviceFirmware? _controllerFirmware;   // the version read from the connected controller's header
+    private string? _firmwareState;                  // "original" or "tweaked", once a check or a write has said
     private bool _cableShown;
     private IReadOnlyList<string> _modes = Array.Empty<string>();
     private string _deviceSignature = string.Empty;
@@ -118,6 +120,7 @@ public partial class MainWindow : Window
             _modes = found.Select(f => f.Mode).ToList();
             UseProfile(found.Select(f => f.Profile).FirstOrDefault());
             ApplyDeviceState(_modes);
+            await ShowFirmwareVersionsAsync();
         }
         catch (Exception ex)
         {
@@ -156,6 +159,7 @@ public partial class MainWindow : Window
 
             _modes = modes;
             ApplyDeviceState(modes);
+            await ShowFirmwareVersionsAsync();
         }
         catch
         {
@@ -427,6 +431,8 @@ public partial class MainWindow : Window
     private async Task<bool> RunAsync(string what, Action action)
     {
         SetBusy(true);
+        while (_probing)   // a background read of the firmware version holds the device for a moment
+            await Task.Delay(50);
         ResultBanner.Visibility = Visibility.Collapsed;
         AdapterResultBanner.Visibility = Visibility.Collapsed;
         SetStatus("Working...", StatusKind.Busy);
@@ -479,9 +485,77 @@ public partial class MainWindow : Window
         var installed = !plan.BankA && plan.OtherSectors.Count == 0;
         _planChanges = !installed;
         _planDiffBytes = plan.DiffBytes;
-        Dispatcher.BeginInvoke(
-            () => SetFirmware(installed ? "Tweaked" : $"Original {_profile.Primary.Version:0.00}",
-                installed ? StatusKind.Ok : StatusKind.Muted));
+        Dispatcher.BeginInvoke(() =>
+        {
+            _firmwareState = installed ? "tweaked" : "original";
+            ShowControllerFirmware();
+        });
+    }
+
+    // reads the firmware version on what is connected (each bank's 16-byte header, read-only) and shows it
+    private async Task ShowFirmwareVersionsAsync()
+    {
+        IReadOnlyList<DeviceFirmware> read;
+        try
+        {
+            read = await Task.Run(() => _service.FirmwareVersions());
+        }
+        catch
+        {
+            return;   // the version is a courtesy: not reading it must not disturb anything else
+        }
+
+        var controller = read.FirstOrDefault(f => !f.Dongle);
+        if (controller is not null && controller != _controllerFirmware)
+            Log($"controller firmware {VersionWords(controller.Version)}");
+        if (controller is not null || !_modes.Any(m => ControllerProfile.IsCableMode(m) || m == DeviceMode.Boot))
+        {
+            if (controller?.Version != _controllerFirmware?.Version)
+                _firmwareState = null;
+            _controllerFirmware = controller;
+        }
+        ShowControllerFirmware();
+
+        var adapter = read.FirstOrDefault(f => f.Dongle);
+        if (adapter is null)
+        {
+            AdapterFirmwareText.Visibility = Visibility.Collapsed;
+            return;
+        }
+        Log($"adapter firmware {VersionWords(adapter.Version)}");
+        var supported = adapter.Version is { } v && Math.Abs(v - U2cDongle.FirmwareVersion) < 1e-6;
+        AdapterFirmwareText.Text = adapter.Version is null
+            ? "Firmware: none complete. If an install was interrupted, Restore puts back your backup."
+            : supported
+                ? $"Firmware {FirmwareHeader.Text(adapter.Version)}, which Switch mode is built on."
+                : $"Firmware {FirmwareHeader.Text(adapter.Version)}: Switch mode needs {U2cDongle.FirmwareVersion:0.00}. " +
+                  $"Update the adapter with 8BitDo's updater first, then back it up here.";
+        AdapterFirmwareText.Foreground = Brush(supported ? "SuccessBrush" : "WarnBrush");
+        AdapterFirmwareText.Visibility = Visibility.Visible;
+    }
+
+    private static string VersionWords(double? version) =>
+        FirmwareHeader.Text(version) ?? "not complete (no app header)";
+
+    // the controller's version, and once known whether it is original or tweaked
+    private void ShowControllerFirmware()
+    {
+        var version = _controllerFirmware?.Version;
+        if (_controllerFirmware is null)
+        {
+            if (_firmwareState is null)
+                SetFirmware("Not checked", StatusKind.Muted);
+            else
+                SetFirmware(_firmwareState == "tweaked" ? "Tweaked" : $"Original {_profile.Primary.Version:0.00}",
+                    _firmwareState == "tweaked" ? StatusKind.Ok : StatusKind.Muted);
+        }
+        else if (version is null)
+            SetFirmware("No complete firmware", StatusKind.Warn);
+        else if (!_profile.Supports(version.Value))
+            SetFirmware($"{FirmwareHeader.Text(version)} - not supported", StatusKind.Warn);
+        else
+            SetFirmware(_firmwareState is null ? FirmwareHeader.Text(version)! : $"{FirmwareHeader.Text(version)} · {_firmwareState}",
+                _firmwareState == "tweaked" ? StatusKind.Ok : StatusKind.Muted);
     }
 
     private void SetFirmware(string text, StatusKind kind)
@@ -636,7 +710,8 @@ public partial class MainWindow : Window
         if (!ok)
             return;
 
-        SetFirmware("Tweaked", StatusKind.Ok);
+        _firmwareState = "tweaked";
+        ShowControllerFirmware();
         ShowResult(true, _planChanges
             ? "Installed and verified. Unplug the cable and reconnect the controller; if Windows shows it as a new device, remove it in Settings and pair it again."
             : "The tweaks were already installed, so nothing was written.");
@@ -656,7 +731,8 @@ public partial class MainWindow : Window
         if (!ok)
             return;
 
-        SetFirmware($"Original {_profile.Primary.Version:0.00}", StatusKind.Muted);
+        _firmwareState = "original";
+        ShowControllerFirmware();
         ShowResult(true, _planChanges
             ? "Original firmware restored and verified. Reconnect the controller; if Windows still shows its old identity, remove it in Settings and pair it again."
             : "The controller already has the original firmware, so nothing was written.");
@@ -724,8 +800,34 @@ public partial class MainWindow : Window
 
         _adapterPlan = null;
         var accepted = AdapterDisclaimerCheck.IsChecked == true;
-        var ok = await RunAsync("adapter restore", () => _service.DongleRestore(
-            write: true, disclaimerAccepted: accepted, Log, ShowProgress, plan => _adapterPlan = plan));
+        UnrecognisedBackupException? onlyUnrecognised = null;
+        var ok = await RunAsync("adapter restore", () =>
+        {
+            try
+            {
+                _service.DongleRestore(write: true, disclaimerAccepted: accepted, Log, ShowProgress, plan => _adapterPlan = plan);
+            }
+            catch (UnrecognisedBackupException ex)
+            {
+                onlyUnrecognised = ex;
+                throw;
+            }
+        });
+
+        // only the adapter's own backups of a version the app doesn't know (8BitDo's 1.00, say): the user decides
+        if (!ok && onlyUnrecognised is { } only)
+        {
+            var version = FirmwareHeader.Text(only.Version);
+            if (!ConfirmWindow.Ask(this, $"Restore firmware {version}?",
+                    $"This adapter's backups only hold firmware {version}, which this app doesn't recognise, so it can't check " +
+                    $"that firmware the way it checks {U2cDongle.FirmwareVersion:0.00}. It puts back “{only.BackupName}” exactly as it was " +
+                    "read from this adapter, verifies the write and restarts the adapter.",
+                    "Restore anyway"))
+                return;
+
+            ok = await RunAsync("adapter restore (unrecognised backup)", () => _service.DongleRestore(
+                write: true, disclaimerAccepted: accepted, Log, ShowProgress, plan => _adapterPlan = plan, forceUnknown: true));
+        }
         if (!ok)
             return;
 

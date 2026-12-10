@@ -596,6 +596,9 @@
                                         <TextBlock Text="Plug in the adapter on its own" Style="{StaticResource H2}"/>
                                         <TextBlock Style="{StaticResource Muted}" Margin="0,3,0,0" TextWrapping="Wrap"
                                                    Text="Turn the controller off, so the adapter isn't linked to it, and unplug the controller's cable."/>
+                                        <!-- the version in the adapter's firmware header, read when it's plugged in -->
+                                        <TextBlock x:Name="AdapterFirmwareText" FontSize="12" FontWeight="SemiBold" Margin="0,4,0,0"
+                                                   TextWrapping="Wrap" Visibility="Collapsed"/>
                                     </StackPanel>
                                     <Border x:Name="AdapterChip" Grid.Column="2" Background="#1A2130" CornerRadius="8" Padding="9,4"
                                             VerticalAlignment="Center">

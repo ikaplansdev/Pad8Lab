@@ -23,6 +23,8 @@ These are the checks the app makes before and while it writes to the controller.
 - **On its own.** The adapter must be connected without the controller linked to it. If two adapters are connected, the app refuses.
 - **A backup of the same adapter.** A write needs a backup of that very unit: its bootloader and calibration must match. The bootloader checks this again in update mode, after confirming its identity is the adapter's (`0x301c`), before anything is erased.
 - **The right firmware.** Switch mode is built from 8BitDo's 1.03, found in one of your backups and checked against its SHA-256. Each of the seven edits checks the SHA-256 of the bytes it replaces, and the result must be recognised as 1.03 with Switch mode before it's written.
+- **Only over 1.03.** The adapter itself must have 1.03, with or without Switch mode. Over any other version (the app reads it from the firmware's header and shows it), the install is refused, even when another adapter's 1.03 backup is at hand.
+- **Restoring an unrecognised version.** *Restore* prefers the adapter's own original 1.03, then any recognised backup. If its only backups hold a version the app doesn't recognise, it asks first, and it never puts back a backup without a whole firmware (one whose header is missing).
 - **A staged update.** If the adapter has an update staged that its next start would install, the app refuses to write.
 - **Header last.** The app erases bank A, writes everything but its first 46 bytes, reads it back, then writes the header and reads the whole bank back. Until the header is written, the bootloader finds no app and stays in update mode. An interrupted write is never restarted, so *Restore* in the same tab can put back your backup.
 

@@ -71,10 +71,12 @@ Update mode (**LB + RB** while plugging in, controller off) works as always, and
 
 The adapter that comes with the controller can be patched on its own, in the **2.4 GHz adapter** tab. The controller does not need any tweak for this.
 
-1. **Plug in the adapter on its own.** Turn the controller off, so the adapter isn't linked to it. The adapter must be on firmware **1.03**.
+1. **Plug in the adapter on its own.** Turn the controller off, so the adapter isn't linked to it. The tab shows the firmware version the adapter has. Switch mode needs **1.03**: on another version (1.00, say), update the adapter with 8BitDo's updater first. The app refuses to install over a version it doesn't recognise.
 2. **Back up the adapter.** The backup holds its bootloader and calibration; the app refuses to write without one.
 3. **Install Switch mode.** Tick the notice and press *Install*. The app restarts the adapter into update mode, rewrites its 40 KB app, reads it back and restarts it.
 4. **Play.** Plug the adapter into the Switch, Switch 2 or the dock and turn the controller on. The console sees a wired controller.
+
+If the adapter's only backups hold a version the app doesn't recognise, *Restore* says so and asks before putting that backup back exactly as it was read. It never restores a backup without a whole firmware in it.
 
 The face buttons go by position (bottom = B, right = A, left = Y, top = X), Back and Start are − and +, and the back paddles are Capture. The adapter stays in Switch mode everywhere, on a PC too, until you press *Restore* in the same tab. If an install is interrupted, the adapter stays in update mode, and *Restore* works from there. This tweak is checked in emulation against the real firmware but is **not yet confirmed on every console**. The source and the tests are in [`firmware-src/dongle-switch`](firmware-src/dongle-switch).
 

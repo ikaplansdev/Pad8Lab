@@ -13,6 +13,22 @@ public sealed record DongleBackup(string FilePath, string Sha256, FirmwareState 
     public byte[] Bank => Data[U2cDongle.Base..U2cDongle.BankEnd];
 }
 
+/// <summary>
+/// Restore found only backups whose firmware the app doesn't recognise (8BitDo's 1.00, say). Restoring one is the
+/// user's call: the window asks, then restores with forceUnknown.
+/// </summary>
+public sealed class UnrecognisedBackupException : OpException
+{
+    public UnrecognisedBackupException(string message, string backupName, double? version) : base(message)
+    {
+        BackupName = backupName;
+        Version = version;
+    }
+
+    public string BackupName { get; }
+    public double? Version { get; }
+}
+
 /// <summary>What a dongle install or restore would do: the bank to write, and in words.</summary>
 public sealed record DonglePlan(byte[] Bank, bool Changes, int DiffBytes, string Summary);
 
@@ -86,11 +102,17 @@ public static class Dongle
 
     public static FirmwareState State(byte[] bank) => U2cDongle.Catalog.Identify(bank);
 
-    /// <summary>"the original firmware 1.03", "firmware 1.03 with Switch mode", or that it isn't recognised.</summary>
-    public static string Describe(FirmwareState state)
+    /// <summary>"the original firmware 1.03", "firmware 1.03 with Switch mode", or that it isn't recognised (with the
+    /// version its header names, if the bank is given and has one).</summary>
+    public static string Describe(FirmwareState state, byte[]? bank = null)
     {
         if (!state.Known)
-            return "firmware this app doesn't recognise";
+        {
+            var named = bank is null ? null : FirmwareHeader.Text(FirmwareHeader.Version(bank));
+            return named is null
+                ? "firmware this app doesn't recognise"
+                : $"firmware {named}, which this app doesn't recognise";
+        }
         var version = U2cDongle.FirmwareVersion.ToString("0.00", CultureInfo.InvariantCulture);
         return state.Recipes.Count == 0
             ? $"the original firmware {version}"
@@ -198,7 +220,44 @@ public static class Dongle
     /// <summary>What restoring this backup's bank A would write.</summary>
     public static DonglePlan PlanRestore(byte[] current, DongleBackup backup) =>
         Make(current, backup.Bank,
-            $"This restores the dongle's backup “{Path.GetFileName(backup.FilePath)}”, made on {BackupFile.Taken(backup.FilePath)}, with {Describe(backup.State)}.");
+            $"This restores the dongle's backup “{Path.GetFileName(backup.FilePath)}”, made on {BackupFile.Taken(backup.FilePath)}, with {Describe(backup.State, backup.Bank)}.");
+
+    /// <summary>Why the app won't build Switch mode over the firmware the dongle has now, or null if it will.</summary>
+    public static string? RefuseInstallOver(byte[] current)
+    {
+        if (State(current).Known)
+            return null;
+        var named = FirmwareHeader.Text(FirmwareHeader.Version(current));
+        var version = U2cDongle.FirmwareVersion.ToString("0.00", CultureInfo.InvariantCulture);
+        return named is null
+            ? "The dongle has no complete firmware, so nothing was written. If an install was interrupted, use Restore to put back your backup."
+            : $"The dongle has firmware {named}, which this app doesn't recognise, so nothing was written. Switch mode is built on " +
+              $"8BitDo's {version}: update the dongle to {version} with 8BitDo's updater, back it up here again, then install.";
+    }
+
+    /// <summary>
+    /// The backup Restore puts back: this dongle's newest with the original firmware, else its newest recognised one;
+    /// with forceUnknown, else its newest whose bank holds a whole app (any version). Never a half-written bank.
+    /// </summary>
+    public static DongleBackup ChooseRestore(IReadOnlyList<DongleBackup> backups, bool forceUnknown)
+    {
+        var known = backups.FirstOrDefault(b => b.State.Known && b.State.Recipes.Count == 0)
+                    ?? backups.FirstOrDefault(b => b.State.Known);
+        if (known is not null)
+            return known;
+
+        var whole = backups.FirstOrDefault(b => FirmwareHeader.Version(b.Bank) is not null);
+        if (whole is null)
+            throw new OpException("None of this dongle's backups holds a complete firmware, so nothing was written.");
+        if (forceUnknown)
+            return whole;
+
+        var version = FirmwareHeader.Version(whole.Bank);
+        throw new UnrecognisedBackupException(
+            $"This dongle's backups only hold {Describe(whole.State, whole.Bank)}, so nothing was written. " +
+            "Restoring it needs your confirmation.",
+            Path.GetFileName(whole.FilePath), version);
+    }
 
     private static DonglePlan Make(byte[] current, byte[] bank, string what)
     {

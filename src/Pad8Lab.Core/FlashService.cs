@@ -135,7 +135,7 @@ public sealed class FlashService
         var backup = Dongle.Take(channel, boot, Store, progress);
         var name = Path.GetFileName(backup.FilePath);
         LogFile.Write(Store, $"dongle backup {name} sha256 {backup.Sha256}");
-        log($"Backup saved as “{name}”. The dongle has {Dongle.Describe(backup.State)}.");
+        log($"Backup saved as “{name}”. The dongle has {Dongle.Describe(backup.State, backup.Bank)}.");
         log(backup.FilePath);
         log($"sha256 {backup.Sha256}");
     });
@@ -148,6 +148,9 @@ public sealed class FlashService
         LogFile.Write(Store, write ? "command dongle patch" : "command dongle check");
         DongleChange(write, (current, _) =>
         {
+            // only over 1.03 (with or without Switch mode): never over a version this app doesn't know, from another dongle's 1.03
+            if (Dongle.RefuseInstallOver(current) is { } refused)
+                throw new OpException(refused);
             var stock = Dongle.FindStock(Store, current)
                         ?? throw new OpException($"None of your dongle backups holds the original firmware {U2cDongle.FirmwareVersion:0.00}, " +
                                                  "so nothing was written. Back up a dongle that still has it first.");
@@ -155,20 +158,66 @@ public sealed class FlashService
         }, DongleInstalled, log, progress, planned);
     });
 
-    /// <summary>Restore this dongle's newest backup with the original firmware, or else its newest recognised one.</summary>
+    /// <summary>
+    /// Restore this dongle's newest backup with the original firmware, or else its newest recognised one. With
+    /// forceUnknown, and only when it has no recognised backup, its newest whole one of any version (8BitDo's 1.00, say).
+    /// </summary>
     public void DongleRestore(bool write, bool disclaimerAccepted,
-        Action<string> log, Action<string, int, int> progress, Action<DonglePlan>? planned = null) => WithLock(() =>
+        Action<string> log, Action<string, int, int> progress, Action<DonglePlan>? planned = null, bool forceUnknown = false) => WithLock(() =>
     {
         NeedAccept(write, disclaimerAccepted);
-        LogFile.Write(Store, "command dongle restore");
+        LogFile.Write(Store, forceUnknown ? "command dongle restore unrecognised" : "command dongle restore");
         DongleChange(write, (current, backups) =>
-        {
-            var backup = backups.FirstOrDefault(b => b.State.Known && b.State.Recipes.Count == 0)
-                         ?? backups.FirstOrDefault(b => b.State.Known)
-                         ?? throw new OpException("None of this dongle's backups has firmware this app recognises, so nothing was written.");
-            return Dongle.PlanRestore(current, backup);
-        }, DongleRestored, log, progress, planned);
+            Dongle.PlanRestore(current, Dongle.ChooseRestore(backups, forceUnknown)), DongleRestored, log, progress, planned);
     });
+
+    /// <summary>
+    /// The firmware version on each connected controller and dongle, from its bank header (16 bytes, read-only).
+    /// Never sends more than the app's own session request, and gives nothing while another operation holds the device.
+    /// </summary>
+    public IReadOnlyList<DeviceFirmware> FirmwareVersions()
+    {
+        var lockFile = AppState.LockDevice(Store);
+        if (lockFile is null)
+            return Array.Empty<DeviceFirmware>();
+        try
+        {
+            var output = new List<DeviceFirmware>();
+            foreach (var found in Find())
+            {
+                if (found.Mode is not (DeviceMode.Cable or DeviceMode.Cable360 or DeviceMode.Dongle or DeviceMode.Boot))
+                    continue;
+                var protocol = found.Profile.Protocol;
+                var boot = protocol.IsBoot(found.Mode);
+                try
+                {
+                    var dongle = found.Mode == DeviceMode.Dongle || (boot && IsDongleBoot(found));
+                    var at = dongle ? U2cDongle.Base : found.Profile.Layout.Base;
+                    using var channel = Open(found.Info, boot ? protocol.BootReportId : protocol.AppReportId);
+                    byte[]? head;
+                    if (boot)
+                        head = BootProtocol.Read(channel, at, FirmwareHeader.Size);
+                    else
+                    {
+                        head = AppProtocol.Read(channel, at, FirmwareHeader.Size, tries: 2);
+                        if (head is null && !dongle && AppProtocol.OpenSession(channel, unprotect: false) is not null)
+                            head = AppProtocol.Read(channel, at, FirmwareHeader.Size, tries: 2);
+                    }
+                    if (head is not null)
+                        output.Add(new DeviceFirmware(found.Mode, dongle, FirmwareHeader.Version(head)));
+                }
+                catch (Exception e) when (e is IOException or PermissionDeniedException or ProtocolException or OpException)
+                {
+                    // a device that won't say is shown as not read; it mustn't stop the others
+                }
+            }
+            return output;
+        }
+        finally
+        {
+            AppState.UnlockDevice(lockFile);
+        }
+    }
 
     // reads the dongle where it is, plans, and only to write restarts it into its bootloader, which checks it all again
     private void DongleChange(bool write, Func<byte[], IReadOnlyList<DongleBackup>, DonglePlan> makePlan, string doneTemplate,
@@ -514,3 +563,7 @@ public sealed class FlashService
 
     private static IChannel Open(DeviceInfo info, int reportId) => HidTransport.OpenChannel(info, reportId);
 }
+
+/// <summary>One connected device's firmware version, read from its bank header; null if it has no whole app (update mode
+/// after an interrupted write, say).</summary>
+public sealed record DeviceFirmware(string Mode, bool Dongle, double? Version);
